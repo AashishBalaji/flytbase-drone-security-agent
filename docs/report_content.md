@@ -1,0 +1,201 @@
+# Drone Security Analyst Agent — Assignment Report
+
+**Candidate:** Nishalini Maran — Agentic AI Engineer application, FlytBase
+**Date:** December 2026
+
+## 1. Problem understanding, in one paragraph
+
+The brief asks for a prototype that simulates drone telemetry and video,
+analyzes frames to log objects/events with context, fires real-time alerts
+against rules, and builds a frame-by-frame index queryable by time and
+object — with the assessment weighting Experimentation & Innovation (30%)
+and Reasoning & Scalability (25%) above raw correctness (25%) and
+documentation (20%). That weighting is a signal: a narrowly correct
+classifier that never reasons about *when* to trust itself, or *what* to
+do when it's unsure, scores lower than a system that is honest about its
+own uncertainty and acts on that honesty. That reading shaped every
+architectural choice below.
+
+## 2. Assumptions
+
+- No real drone hardware, video feed, or labeled dataset was available —
+  telemetry and frames are synthetic (small PIL-rendered scenes with a
+  known ground-truth object per frame), generated to exercise specific
+  scenarios rather than to look photorealistic.
+- "Real-time" is interpreted as per-frame processing fast enough that a
+  live feed wouldn't queue up behind it (measured: ~6–7ms/frame on the
+  heuristic backend; Moondream2's actual latency on CPU was not measured
+  in this environment — see Section 5).
+- Five zones were assumed as representative of a typical perimeter/site
+  layout: `main_gate`, `warehouse`, `loading_dock`, `server_room`,
+  `north_fence` — with `main_gate`, `server_room`, and `north_fence`
+  treated as access-restricted.
+- "Alert rules" were scoped to three concrete, common security patterns
+  (after-hours presence, loitering beyond a dwell threshold, restricted-
+  zone entry) rather than an open-ended rule engine, since the assignment
+  asks for *predefined* rules, not a general rule-authoring system.
+
+## 3. Architecture (see `docs/architecture.svg` / `.png` for the diagram)
+
+Pipeline: telemetry + frame → **Tier-1 filter** (cheap, always-on, rejects
+empty scenes before any expensive step runs) → **VLM** (Moondream2, with a
+deterministic heuristic fallback) → **cross-validation** against telemetry
+→ **state tracking** (dwell time, visit count) → **alert agent** (static
+rules + adaptive baseline signal, with a **verification pass** triggered on
+low confidence) → **event log** (SQLite) + **semantic index** (Chroma over
+caption text), both queryable.
+
+Every pipeline boundary is a typed Pydantic contract (`src/models.py`), not
+a raw dict — `DetectionEvent`, `CrossValidation`, `VerificationPass`,
+`AlertEvent`, `LogEntry`, `QueryResult`. Six specific design decisions, and
+the reasoning behind each, are written up in full in `docs/ADRs.md`:
+
+1. Tiered perception instead of VLM-on-every-frame.
+2. Moondream2 with a tested fallback — including a real `transformers`/
+   `tokenizers` version conflict that surfaced during the build (detailed
+   in Section 5).
+3. A small explicit dwell-counter instead of a general CEP engine —
+   deliberately, with the CEP upgrade path named in `docs/scaling.md`.
+4. Unifying the adaptive baseline with the human-correction mechanism, so
+   a correction actually changes future behavior rather than just
+   suppressing one flagged instance.
+5. Chroma over caption text rather than full CLIP image embeddings.
+6. A deterministic decision path that implements the identical tool-use
+   contract an LLM-driven agent would, for demo/CI reproducibility.
+
+## 4. Why this is agentic, not just a classifier with alerts bolted on
+
+The single mechanism that makes this more than "VLM output → if/else → log"
+is the **verification pass**: when the alert agent's confidence in a
+detection falls below a threshold (0.45), it doesn't guess and it doesn't
+silently drop the frame — it requests a second, synthetically zoomed frame
+and re-runs the VLM against it, and if that changes the classification, the
+revised classification (not just the confidence number) is what the rules
+actually fire against. This is genuinely tested, not asserted: the suite
+includes a test (`test_verification_pass_can_flip_outcome`) that fails
+unless the verification step actually changes the outcome, and a companion
+test (`test_verification_pass_confirms_without_flip_still_recorded`)
+guarding against the opposite failure mode — a verification step that
+always "confirms" and therefore never earns its keep. Early in the build,
+exactly this bug existed: the verification pass flipped the object type in
+its output but the code forgot to write that back onto the detection before
+the rules ran, so the alert never fired even though the verification
+"worked." The test caught it immediately; the root cause and fix are in
+Section 6.
+
+The second mechanism is the **adaptive baseline + correction loop**: the
+system doesn't just apply fixed thresholds, it learns a per-zone/per-hour
+expected range from observed history, flags deviations, and — critically —
+lets a human correction actually widen that learned range, so the exact
+same pattern replayed afterward is no longer flagged. This is demonstrated
+live in the demo (Step 5): six deliveries in an hour is flagged as unusual
+the first time, an operator marks it as a scheduled restock, and the
+identical pattern replayed immediately afterward is not flagged.
+
+## 5. Results (measured, not claimed)
+
+`eval/run_eval.py` runs both VLM backends against a 10-scenario labeled set
+and checks against the thresholds locked during planning:
+
+| Metric | Threshold | Measured (heuristic backend) |
+|---|---|---|
+| Caption accuracy | ≥ 80% | **100%** (10/10) |
+| Mean VLM latency | < 1000 ms/frame | **~6–7 ms** |
+| Alert recall (clean set) | 100% | **100%** (5/5 true positives) |
+| False positives (clean set) | 0 | **0** |
+
+The full test suite (`tests/test_scenarios.py` + `tests/test_bonus_features.py`,
+17 tests) passes, covering after-hours/restricted-zone/loitering alerts,
+repeat-visit logging, semantic query, out-of-order-timestamp handling,
+concurrent-object state isolation, ambiguous-frame handling, both
+verification-pass outcomes, baseline anomaly detection, and the two bonus
+features (summarization, Q&A).
+
+**What is not measured, and why:** Moondream2's real accuracy/latency
+numbers are not in this table. During the build, loading Moondream2 in
+this environment (`transformers` 5.25.0, Python 3.13) raised
+`AttributeError: 'PhiConfig' object has no attribute 'pad_token_id'` — its
+`trust_remote_code=True` custom modeling code is pinned to a `transformers`
+API shape from its August 2024 revision, which this environment's much
+newer `transformers` breaks. Pinning `transformers` back to the 4.44.x
+generation that matches was attempted and also failed: that release's
+`tokenizers` dependency has no prebuilt wheel for Python 3.13 and fails to
+build from source. This is a genuine, present-day dependency wall, not a
+hypothetical — and it is exactly the scenario the `VLMBackend` interface
+and fallback were designed around (ADR-002): the whole pipeline runs
+identically on the heuristic backend, and `eval/run_eval.py --real`
+reports which backend actually ran rather than hiding the substitution.
+Getting real numbers requires a dedicated environment pinned to Moondream2's
+2024-era dependency set (or a newer Moondream release with current
+`transformers` support) — named in "what I'd improve," below.
+
+## 6. AI-tool usage in building this
+
+Built with Claude (Anthropic) as the primary collaborator across the full
+lifecycle, used deliberately rather than as a black box:
+
+- **Research phase:** used for deep research into FlytBase's business and
+  the assignment's problem space (existing drone-security/VLM approaches,
+  their gaps) before any design work began.
+- **Design stress-testing:** the architecture was iterated through several
+  rounds of structured critique before a line of code was written —
+  simulating how a hiring panel, a peer applicant, and an academic rubric
+  would independently evaluate the plan, specifically to surface weaknesses
+  (the original design was a passive classifier narrated by an LLM, not a
+  true agentic system — this is what led directly to the verification-pass
+  design in Section 4).
+- **Implementation:** Claude generated first-draft implementations of every
+  `src/` module from an agreed, reviewed specification — contracts, filters,
+  trackers, rules, the agent, storage, and the pipeline wiring — which were
+  then run, tested, and iterated, not accepted untested.
+- **Debugging:** two real test failures were root-caused by writing
+  standalone repro scripts rather than guessing. First, `test_concurrent_
+  objects_same_zone_no_state_collision` and `test_verification_pass_can_
+  flip_outcome` both failed because the heuristic VLM's foreground-pixel
+  detection threshold (40) was too loose and let the rendered ground-plane
+  color (color-difference-from-background ≈55) pollute the averaged color
+  used for classification — raising the threshold to 90 (which still
+  catches all three object palette colors, diff ≥175) fixed both. Second,
+  after that fix, two *new* failures appeared: `test_ambiguous_frame_
+  logged_not_crashed` failed because the ambiguous-frame's faded object was
+  drawn outside the pixel region the Tier-1 filter and VLM actually sample
+  from (a rendering-coordinates bug, fixed by moving the ellipse inside the
+  sampled crop box), and `test_verification_pass_can_flip_outcome` failed
+  *again*, for an unrelated reason: the verification pass correctly flipped
+  the VLM's object-type classification but `alert_agent.py` only copied the
+  revised `confidence` and `caption` back onto the detection, not the
+  `object_type` itself — so the rule checks downstream still saw the
+  original, wrong classification. Fixed by adding an explicit
+  `_object_type_from_caption()` step and writing it back alongside the
+  other two fields.
+- **Documentation and this report:** drafted collaboratively, but every
+  design rationale, trade-off, and number in this report reflects a
+  decision actually made and justified during the build, not a template.
+- **Demo video generation:** the submission video itself was generated by a
+  script (`demo/make_video.py`) that runs the real pipeline, renders a
+  slide per step from its actual output, synthesizes narration via gTTS,
+  and stitches the result with ffmpeg — built collaboratively with Claude
+  as a time-saving automation, not a replacement for understanding the
+  system being demonstrated.
+
+## 7. What I'd improve with more time
+
+1. **Resolve the Moondream2 environment conflict properly** — a dedicated
+   virtualenv or container pinned to its 2024-era `transformers`/
+   `tokenizers` set (or migrating to a current Moondream release), to get
+   real VLM accuracy/latency numbers rather than relying on the heuristic
+   fallback for the measured results in Section 5.
+2. **Wire the actual LLM-driven `AgentExecutor` path** (ADR-006) — the
+   environment-variable detection for an available API key is implemented;
+   the live LangChain tool-calling loop is not, and would let the system
+   handle genuinely open-ended reasoning (e.g. "is this *sequence* of
+   individually-unremarkable events, taken together, suspicious") that the
+   current fixed rules can't.
+3. **Validate against real or stock drone footage**, not synthetic
+   PIL-rendered scenes, to pressure-test the Tier-1 filter and VLM against
+   actual visual noise, lighting, and occlusion.
+4. **Scale seams named but not built** (full detail in `docs/scaling.md`):
+   Postgres in place of SQLite, a sharded/managed vector store in place of
+   a single local Chroma instance, and a message queue (Kafka/Redis
+   Streams) between frame ingestion and the detection pipeline for a real
+   multi-drone, multi-site deployment.

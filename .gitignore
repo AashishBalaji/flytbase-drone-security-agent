@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+data/
+demo/output/*.mp3
+demo/output/*.png
+demo/output/segment_*.mp4
+demo/output/concat_list.txt
+eval/*.json
+.ruff_cache/

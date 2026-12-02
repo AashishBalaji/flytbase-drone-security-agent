@@ -1,0 +1,162 @@
+# Drone Security Analyst Agent — FlytBase Agentic AI Engineer Assignment
+
+A working prototype that simulates a drone's telemetry + video feed, analyzes
+frames for objects/events, cross-checks them against telemetry context,
+reasons over time (dwell, repeat visits, learned normal activity), fires
+rule-based alerts with an explicit decision trace, and makes the whole
+event log queryable by time, object, or free-text meaning.
+
+Run `python demo/scenario_script.py` for the fastest way to see the whole
+system work end to end — it's also the script behind the submission video.
+
+## Quick start
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python3 -m pytest tests/ -v          # 12/12 should pass
+python3 demo/scenario_script.py      # full scripted walkthrough
+python3 eval/run_eval.py             # quantified accuracy/latency/precision-recall
+python3 eval/run_eval.py --real      # same, attempting the real Moondream2 VLM
+```
+
+No API keys or GPU required. The default VLM backend is CPU-only.
+
+## What this actually does
+
+1. **Simulates** drone telemetry (`TelemetryPoint`) and video frames
+   (`SimulatedFrame`, rendered as small PNGs) across five zones: `main_gate`,
+   `warehouse`, `loading_dock`, `server_room`, `north_fence`.
+2. **Filters cheaply first.** `tier1_filter.is_worth_analyzing()` rejects
+   empty-scene frames before the expensive step ever runs. (ADR-001)
+3. **Analyzes with a VLM.** `vlm.py` wraps Moondream2 (small, open-weight,
+   CPU-runnable) behind a backend interface, with a deterministic heuristic
+   fallback that runs identically if Moondream2 can't load. (ADR-002 —
+   see "A real environment risk that materialized," below.)
+4. **Cross-validates against telemetry.** The caption's implied zone is
+   checked against the telemetry zone; agreement raises confidence,
+   disagreement lowers it (`cross_validator.py`).
+5. **Tracks state over time.** Dwell time and visit counts per (zone, object)
+   via a small explicit tracker, not a full CEP engine (ADR-003).
+6. **Requests a second look when unsure.** If confidence is too low to act
+   on, the alert agent requests a verification pass — a new, zoomed-in
+   synthetic frame, re-analyzed — and this pass can genuinely change the
+   outcome, not just rubber-stamp the first guess (`verification.py`,
+   tested explicitly in `test_verification_pass_can_flip_outcome`).
+7. **Learns what's normal, and updates from correction.** `baseline_tracker.py`
+   learns a per-(zone, hour) expected activity range from history; a human
+   correction feeds directly back into that history, so the same event
+   replayed after a correction is no longer flagged (ADR-004).
+8. **Fires alerts with a reasoning trace.** Every `AlertEvent` carries a
+   human-readable `reasoning_trace` showing which signals (rule, cross-
+   validation, verification) actually drove the decision — not just a
+   severity label.
+9. **Logs and indexes everything.** SQLite (`event_log.py`) for structured
+   queries by time/object/zone; Chroma (`indexer.py`) over caption text for
+   semantic queries ("trucks near the main gate after hours").
+
+## Design decisions, trade-offs, and why
+
+Full reasoning for every non-obvious choice is in **[`docs/ADRs.md`](docs/ADRs.md)**
+— six ADRs, each cross-referenced by number from the code comment at the
+point it matters. Short version:
+
+- Tiered perception (cheap filter → VLM only on trigger) instead of running
+  the VLM on every frame.
+- A small dwell-time counter instead of a general CEP engine — the right
+  call for this scope, explicitly not the right call at real fleet scale
+  (see `docs/scaling.md`).
+- Chroma over caption **text**, not full CLIP image embeddings — simpler,
+  zero extra infra, with the image-embedding upgrade path named, not built.
+- A deterministic decision path that implements the *same* tool-use contract
+  an LLM-driven LangChain agent would (same tools, same reasoning-trace
+  shape, same ability to trigger verification) — so the demo and CI are
+  reproducible without requiring network access or an API key.
+
+### A real environment risk that materialized
+
+Moondream2's `trust_remote_code=True` custom modeling code is pinned to a
+`transformers` API shape from August 2024. In this build environment
+(`transformers` 5.25.0, Python 3.13), loading it throws
+`AttributeError: 'PhiConfig' object has no attribute 'pad_token_id'`.
+Pinning `transformers` back to a compatible 4.44.x release was attempted
+and failed for an unrelated reason: that release's `tokenizers` dependency
+has no prebuilt wheel for Python 3.13 and fails to build from source.
+
+This is exactly the kind of risk the architecture was built to absorb: the
+whole pipeline (`pipeline.py`, `alert_agent.py`, every rule and test) is
+written against a `VLMBackend` interface, not against Moondream2 directly.
+`get_default_backend(prefer_real=True)` tries Moondream2 and falls back to
+`HeuristicVLMBackend` on any exception — so the system runs the identical
+decision logic either way. `eval/run_eval.py --real` reports which backend
+actually ran, so this is a visible, documented trade-off, not a silently
+degraded demo. Full detail in ADR-002.
+
+## Evaluation (real numbers, not claims)
+
+`eval/run_eval.py` runs both backends against a 10-scenario labeled set and
+checks against the thresholds locked in planning:
+
+| Metric | Threshold | Heuristic backend (measured) |
+|---|---|---|
+| Caption accuracy | ≥ 80% | 100% |
+| Mean VLM latency | < 1000ms/frame | ~6-7ms |
+| Alert recall (clean set) | 100% | 100% |
+| False positives (clean set) | 0 | 0 |
+
+(Moondream2 numbers are not included above — see the environment-risk note;
+rerun `eval/run_eval.py --real` in an environment with a compatible
+`transformers`/`tokenizers` pairing to get them.)
+
+## Testing
+
+`tests/test_scenarios.py` — 12 scenarios, all passing, run against the
+heuristic backend for determinism and CI speed:
+after-hours alerts, restricted-zone alerts, loitering, repeat-visit logging
+(not duplicated), semantic query, out-of-order timestamp handling, concurrent
+objects in the same zone (no state collision), ambiguous frames (logged, not
+crashed), and — the two most load-bearing tests — the verification pass
+actually flipping an outcome, and a verification pass that *doesn't* flip
+staying unflagged (guarding against the "agentic theater" failure mode where
+a verification step exists but never changes anything).
+
+CI: `.github/workflows/test.yml` runs `ruff` + `pytest` on push, using the
+lightweight dependency set (no torch/Moondream2 download in CI).
+
+## AI tool usage in building this
+
+Built with Claude (Anthropic) as a pair-programming collaborator across the
+full lifecycle: researching the problem space and existing drone-security
+approaches, stress-testing the design against simulated technical/business
+review before writing code, generating the module structure and first-draft
+implementations of every `src/` file from agreed specs, debugging two real
+test failures (traced to a color-threshold bug in the heuristic VLM and a
+missing `object_type` update after a verification-pass flip — both root-
+caused by writing standalone repro scripts, not guessed at), and attempting
+(and honestly documenting the failure of) the real Moondream2 backend
+integration. Every design decision in `docs/ADRs.md` reflects a choice made
+and justified during that collaboration, not a template filled in.
+
+## Project layout
+
+```
+src/            pipeline modules (models, vlm, tier1_filter, state_tracker,
+                baseline_tracker, cross_validator, rules, alert_agent,
+                verification, event_log, indexer, pipeline, frame_generator)
+tests/          pytest scenario suite
+eval/           quantified evaluation harness
+demo/           scripted end-to-end demo (source of the submission video)
+docs/           ADRs, scaling-seams analysis, architecture diagram
+```
+
+## What I'd improve with more time
+
+- Wire the actual LangChain `AgentExecutor` LLM path (ADR-006) — the
+  environment-variable detection is implemented, the live loop isn't.
+- Resolve the Moondream2/`transformers` version conflict in a dedicated
+  virtualenv or container pinned to its 2024-era dependency set, and get
+  real-world (not synthetic) VLM accuracy numbers.
+- Implement the two bonus features scoped but not built in the time-box:
+  one-sentence video summarization, and follow-up Q&A over the event log.
+- Replace the synthetic PIL-rendered frames with real or stock drone
+  footage to validate the Tier-1 filter and VLM against actual visual noise.
