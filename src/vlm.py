@@ -66,7 +66,7 @@ class HeuristicVLMBackend(VLMBackend):
         # loop is designed to resolve.
         w, h = img.size
         region = img.crop((int(w * 0.3), int(h * 0.45), int(w * 0.7), int(h * 0.85)))
-        pixels = list(region.getdata())
+        pixels = list(region.get_flattened_data())
         bg = (60, 60, 65)
         # Threshold tuned to exclude the rendered ground-plane color (diff ~55
         # from bg) while still catching all three object palette colors

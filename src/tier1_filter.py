@@ -23,6 +23,6 @@ def is_worth_analyzing(frame: SimulatedFrame) -> bool:
     img = Image.open(frame.image_path).convert("RGB")
     w, h = img.size
     region = img.crop((int(w * 0.3), int(h * 0.45), int(w * 0.7), int(h * 0.85)))
-    pixels = list(region.getdata())
+    pixels = list(region.get_flattened_data())
     fg_pixels = [p for p in pixels if sum(abs(c - b) for c, b in zip(p, BACKGROUND)) > DIFF_THRESHOLD]
     return len(fg_pixels) > 5
