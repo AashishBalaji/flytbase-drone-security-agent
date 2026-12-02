@@ -116,11 +116,16 @@ class MoondreamVLMBackend(VLMBackend):
             return
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
+        # Deliberately NOT pinned to an old revision (ADR-002 update): the
+        # 2024-08-26 revision this was originally pinned to predates a fix
+        # the maintainer later shipped ("Fix the issue on latest
+        # transformers update") for exactly the AttributeError this
+        # project hit against transformers 5.x. The unpinned default now
+        # loads correctly; pinning to the *old* revision was the actual
+        # bug, not the version mismatch itself.
         model_id = "vikhyatk/moondream2"
-        self._model = AutoModelForCausalLM.from_pretrained(
-            model_id, trust_remote_code=True, revision="2024-08-26"
-        )
-        self._tokenizer = AutoTokenizer.from_pretrained(model_id, revision="2024-08-26")
+        self._model = AutoModelForCausalLM.from_pretrained(model_id, trust_remote_code=True)
+        self._tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
 
     def describe(self, frame: SimulatedFrame) -> VLMOutput:
         t0 = time.perf_counter()
@@ -140,12 +145,20 @@ class MoondreamVLMBackend(VLMBackend):
     @staticmethod
     def _infer_object_and_confidence(caption: str) -> tuple[str, float]:
         c = caption.lower()
+        # Negation must be checked FIRST. "There is no vehicle or person
+        # visible" contains the literal substring "vehicle" -- checking
+        # object keywords before negation phrases caused exactly this
+        # caption to be misclassified as a high-confidence vehicle
+        # detection (found by actually running this against the real
+        # model on real frames, not by any test -- no test asserted on
+        # this specific phrasing).
+        negation_markers = ("no ", "not visible", "nothing", "empty", "none visible", "isn't any", "is not any")
+        if any(marker in c for marker in negation_markers):
+            return "none", 0.9
         if "truck" in c or "vehicle" in c or "car" in c:
             return ("blue_truck" if "blue" in c else "red_car" if "red" in c else "vehicle"), 0.85
         if "person" in c or "human" in c or "individual" in c:
             return "person", 0.8
-        if "no " in c or "nothing" in c or "empty" in c:
-            return "none", 0.9
         return "unclassified", 0.4
 
 

@@ -24,8 +24,9 @@ architectural choice below.
   scenarios rather than to look photorealistic.
 - "Real-time" is interpreted as per-frame processing fast enough that a
   live feed wouldn't queue up behind it (measured: ~6–7ms/frame on the
-  heuristic backend; Moondream2's actual latency on CPU was not measured
-  in this environment — see Section 5).
+  heuristic backend; ~7.4s/frame for Moondream2 on CPU, measured for real
+  — see Section 5 — which is why the heuristic/Tier-1 path, not raw VLM
+  throughput, is what "real-time" rests on in this design).
 - Five zones were assumed as representative of a typical perimeter/site
   layout: `main_gate`, `warehouse`, `loading_dock`, `server_room`,
   `north_fence` — with `main_gate`, `server_room`, and `north_fence`
@@ -51,9 +52,10 @@ a raw dict — `DetectionEvent`, `CrossValidation`, `VerificationPass`,
 the reasoning behind each, are written up in full in `docs/ADRs.md`:
 
 1. Tiered perception instead of VLM-on-every-frame.
-2. Moondream2 with a tested fallback — including a real `transformers`/
-   `tokenizers` version conflict that surfaced during the build (detailed
-   in Section 5).
+2. Moondream2 with a tested fallback — including a real `transformers`
+   version conflict that surfaced during the build, root-caused to a
+   stale pinned model revision and genuinely fixed, not just documented
+   (detailed in Section 5).
 3. A small explicit dwell-counter instead of a general CEP engine —
    deliberately, with the CEP upgrade path named in `docs/scaling.md`.
 4. Unifying the adaptive baseline with the human-correction mechanism, so
@@ -100,12 +102,12 @@ identical pattern replayed immediately afterward is not flagged.
 `eval/run_eval.py` runs both VLM backends against a 10-scenario labeled set
 and checks against the thresholds locked during planning:
 
-| Metric | Threshold | Measured (heuristic backend) |
-|---|---|---|
-| Caption accuracy | ≥ 80% | **100%** (10/10) |
-| Mean VLM latency | < 1000 ms/frame | **~6–7 ms** |
-| Alert recall (clean set) | 100% | **100%** (5/5 true positives) |
-| False positives (clean set) | 0 | **0** |
+| Metric | Threshold | Heuristic backend | Moondream2 (real) |
+|---|---|---|---|
+| Caption accuracy | ≥ 80% | **100%** (10/10) | **40%** (4/10) |
+| Mean VLM latency | < 1000 ms/frame | **~6–7 ms** | **~7,400 ms** (CPU) |
+| Alert recall (clean set) | 100% | **100%** (5/5 true positives) | **0%** (0/5) |
+| False positives (clean set) | 0 | **0** | **0** |
 
 The full test suite (`tests/test_scenarios.py` + `tests/test_bonus_features.py`
 + `tests/test_llm_agent.py`, 21 tests) passes, covering after-hours/
@@ -115,25 +117,33 @@ ambiguous-frame handling, both verification-pass outcomes, baseline
 anomaly detection, the two bonus features (summarization, Q&A), and the
 live LLM-agent's tool-calling loop against a scripted fake model.
 
-**What is not measured, and why — two honest gaps, not hidden ones:**
+**What is measured now, and what it honestly shows:**
 
-Moondream2's real accuracy/latency numbers are not in this table. During
-the build, loading Moondream2 in this environment (`transformers` 5.25.0,
-Python 3.13) raised `AttributeError: 'PhiConfig' object has no attribute
-'pad_token_id'` — its `trust_remote_code=True` custom modeling code is
-pinned to a `transformers` API shape from its August 2024 revision, which
-this environment's much newer `transformers` breaks. Pinning `transformers`
-back to the 4.44.x generation that matches was attempted and also failed:
-that release's `tokenizers` dependency has no prebuilt wheel for Python
-3.13 and fails to build from source. This is a genuine, present-day
-dependency wall, not a hypothetical — and it is exactly the scenario the
-`VLMBackend` interface and fallback were designed around (ADR-002): the
-whole pipeline runs identically on the heuristic backend, and
-`eval/run_eval.py --real` reports which backend actually ran rather than
-hiding the substitution. Getting real numbers requires a dedicated
-environment pinned to Moondream2's 2024-era dependency set (or a newer
-Moondream release with current `transformers` support) — named in "what
-I'd improve," below.
+Moondream2's real numbers *are* in this table, and getting there was itself
+a debugging find worth reporting. It had initially failed to load at all
+(`AttributeError: 'PhiConfig' object has no attribute 'pad_token_id'`),
+traced to its `trust_remote_code=True` modeling code being pinned to its
+August 2024 revision against this environment's much newer `transformers`.
+Downgrading `transformers` to match was tried first and failed for an
+unrelated reason (no Python 3.13 wheel for the matching `tokenizers`
+release). The real fix was checking the model's own commit history: its
+maintainer shipped a "fix the issue on latest transformers update" patch
+*after* the revision this project had pinned to, so loading the unpinned
+latest revision instead loads cleanly — no dependency downgrade needed.
+The bug was pinning to a stale revision, not a genuine version conflict.
+
+With it actually running, the numbers above show exactly why the rest of
+the architecture never lets the VLM's object label alone drive an alert:
+Moondream2, trained on real photographs, describes this project's abstract
+PIL-rendered frames literally ("a blue rectangle between two gray vertical
+bars on a green field") rather than naming "truck" or "person" — hence 0%
+recall, but also 0 false positives, because it never guesses an object
+it isn't seeing. That is a finding about synthetic vs. photographic input,
+not a failure to integrate the model, and it sharpens item 1 in "what I'd
+improve," below: validate against real footage, where Moondream2's
+training actually applies. The `VLMBackend` interface and fallback
+(ADR-002) are kept regardless, since a dependency wall like the original
+one could recur on a future `transformers` release.
 
 Separately, the live LLM-agent path (`src/llm_agent.py`, Section 3's ADR-006)
 is real code with a real tool-calling loop — not a detection flag with
@@ -204,25 +214,27 @@ lifecycle, used deliberately rather than as a black box:
 
 ## 7. What I'd improve with more time
 
-1. **Run the live LLM-agent path (`src/llm_agent.py`) against a real
+1. **Validate against real or stock drone footage**, not synthetic
+   PIL-rendered scenes. Moondream2 now genuinely loads and runs (Section
+   5), and its real numbers against synthetic frames (40% caption
+   accuracy, 0% recall) show exactly why: a photo-trained VLM needs
+   photographic input to do what it's actually good at. Real footage is
+   the honest next step, not more synthetic scenarios.
+2. **Run the live LLM-agent path (`src/llm_agent.py`) against a real
    model.** The tool-calling loop is implemented on LangChain's current
    `create_agent` API and genuinely tested against a scripted fake model
    (`tests/test_llm_agent.py`), but no `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`
    was available in this build environment to exercise it against a real
-   model's actual judgment.
-2. **Resolve the Moondream2 environment conflict properly** — a dedicated
-   virtualenv or container pinned to its 2024-era `transformers`/
-   `tokenizers` set (or migrating to a current Moondream release), to get
-   real VLM accuracy/latency numbers rather than relying on the heuristic
-   fallback for the measured results in Section 5.
+   model's actual judgment. (A reviewer with their own key can run it
+   as-is — see README, "to run it live.")
 3. **Extend the live LLM agent to genuinely open-ended reasoning** — e.g.
    "is this *sequence* of individually-unremarkable events, taken
    together, suspicious" — once it's been validated against a real model
-   (point 1), since that's exactly the kind of judgment the current fixed
+   (point 2), since that's exactly the kind of judgment the current fixed
    rules can't make and a live agent, now that it exists, actually could.
-4. **Validate against real or stock drone footage**, not synthetic
-   PIL-rendered scenes, to pressure-test the Tier-1 filter and VLM against
-   actual visual noise, lighting, and occlusion.
+4. **Re-run `eval/run_eval.py --real` once real footage exists**, to get
+   Moondream2 accuracy/latency numbers that reflect its actual operating
+   domain rather than this project's placeholder renders.
 5. **Scale seams named but not built** (full detail in `docs/scaling.md`):
    Postgres in place of SQLite, a sharded/managed vector store in place of
    a single local Chroma instance, and a message queue (Kafka/Redis

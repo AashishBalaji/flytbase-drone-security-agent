@@ -45,22 +45,45 @@ for an actual drone/edge deployment), and designed for exactly this kind
 of "describe what's in this image" task.
 
 **Why the fallback matters — this is not a hypothetical risk, it materialized
-during the build:** Moondream2's `trust_remote_code=True` custom modeling
-code is pinned to a `transformers` API shape from its August 2024 revision.
-In this build environment (`transformers` 5.25.0, Python 3.13), loading it
-throws `AttributeError: 'PhiConfig' object has no attribute 'pad_token_id'`
-— a breaking change in `transformers`' config internals since that revision.
-Pinning `transformers` back to a compatible 4.44.x release was attempted and
-failed for an unrelated reason: that version's `tokenizers` dependency has
-no prebuilt wheel for Python 3.13 and fails to build from source (`tokenizers`'
-Rust bindings require a PyO3 version that doesn't yet support 3.13).
-This is a real, present-day dependency-compatibility wall, not a contrived
-example — and it's exactly why the architecture never hard-depends on one
-VLM loading successfully. `get_default_backend()` catches it and the system
-runs the identical pipeline, contracts, rules, and alert logic against the
-heuristic backend instead. The eval harness (`eval/run_eval.py`) reports
-which backend actually ran, so this is a documented, visible trade-off, not
-a silent degradation.
+during the build:** an earlier version of this code pinned Moondream2 to its
+August 2024 revision (`revision="2024-08-26"`), whose `trust_remote_code=True`
+custom modeling code targets an older `transformers` API shape. Against this
+environment's `transformers` 5.25.0, that pinned revision throws
+`AttributeError: 'PhiConfig' object has no attribute 'pad_token_id'`.
+Downgrading `transformers` to a compatible 4.44.x release was tried and
+failed for an unrelated reason: that release's `tokenizers` dependency has
+no prebuilt wheel for Python 3.13 and won't build from source (its Rust
+bindings need a PyO3 version that doesn't yet support 3.13).
+
+**Resolved — the fix was to stop pinning the revision, not to downgrade
+`transformers`:** the maintainer's commit history on `modeling_phi.py` shows
+"Fix the issue on latest transformers update," shipped after the
+`2024-08-26` revision this code had pinned. Loading the unpinned/latest
+revision (`AutoModelForCausalLM.from_pretrained("vikhyatk/moondream2",
+trust_remote_code=True)`, no `revision=` argument) loads cleanly against
+`transformers` 5.25.0. The bug was pinning to a *stale* revision, not a
+fundamental incompatibility — so `get_default_backend()`'s fallback path
+is still kept (a dependency wall like this could recur with a future
+`transformers` release), but it is no longer the active path in this
+environment.
+
+**What running the real model actually showed (`eval/run_eval.py --real`,
+see `eval/eval_report_moondream2.json`):** it loads and genuinely infers —
+mean latency 7.4s/frame on CPU, caption accuracy 40%, precision 1.0 (zero
+false positives), recall 0.0 (zero true positives) on the 10 scripted
+scenarios. The reason is visible in the raw captions: a photo-trained VLM
+describes these PIL-rendered synthetic frames literally ("a blue rectangle
+sits between two gray vertical bars on a green field") rather than naming
+"truck" or "person," because the frames are abstract shapes standing in for
+real footage, not photographs of real objects. This is the honest result of
+actually running the real model, not a documented workaround — and it's
+exactly the scenario the architecture is built not to fail open on: the
+rules layer, cross-validation, and baseline tracker operate on the VLM's
+output but never *require* it to get the object label right, so a low-
+recall VLM degrades alert quality visibly (and measurably, via this same
+eval harness) rather than silently. It also sharpens "what I'd improve"
+item 1 in the README/report: validate against real camera footage, where
+Moondream2's training distribution actually applies.
 
 **Alternative considered:** a hosted VLM API (GPT-4V / Claude vision / Gemini).
 Rejected for this assignment specifically because the brief calls for a
@@ -68,10 +91,10 @@ runnable local prototype, and because an edge-deployable model is the more
 honest answer to "how would this work on an actual drone with inconsistent
 connectivity."
 
-**Revisit when:** deploying in an environment with a `transformers` version
-contemporaneous with Moondream2's revision (e.g. pin both in a dedicated venv
-or container rather than this sandbox's shared environment), or when
-upgrading to a newer Moondream release with current `transformers` support.
+**Revisit when:** validating against real footage (see above), or if a
+future `transformers` release breaks the now-unpinned revision again, in
+which case the fix is the same one applied here: check upstream's commit
+history for a newer compatible revision before downgrading dependencies.
 
 ---
 

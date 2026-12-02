@@ -49,11 +49,15 @@ genuinely unverified against a real model.
 
 ## Deliberately NOT covered by this suite (and why)
 
-- **Real Moondream2 VLM accuracy** — not run in CI (would require a model
-  download and currently fails to load in this environment; see ADR-002
-  and the report's §5). Quality is instead measured against the
-  deterministic heuristic backend via `eval/run_eval.py`, which both
-  backends share the same test harness for.
+- **Real Moondream2 VLM accuracy against real footage** — the model does
+  genuinely load and run in this environment now (see ADR-002's update)
+  and `eval/run_eval.py --real` reports real numbers against it, but not
+  in CI (would require a ~1.8B-param model download on every run). Its
+  measured 40% caption accuracy / 0% recall on this project's synthetic
+  frames is a real finding about synthetic vs. photographic input, not an
+  environment failure — see ADR-002 and the report's §5. CI instead
+  exercises the deterministic heuristic backend via `eval/run_eval.py`,
+  which both backends share the same test harness for.
 - **The live LLM agent's judgment against a real model** — TC-18 through
   TC-21 validate the tool-calling integration code against a scripted
   fake model, not whether a real LLM reliably makes the same calls on its

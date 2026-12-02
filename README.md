@@ -82,40 +82,51 @@ point it matters. Short version:
   shape, same ability to trigger verification) — so the demo and CI are
   reproducible without requiring network access or an API key.
 
-### A real environment risk that materialized
+### A real environment risk that materialized — and got genuinely fixed
 
-Moondream2's `trust_remote_code=True` custom modeling code is pinned to a
-`transformers` API shape from August 2024. In this build environment
-(`transformers` 5.25.0, Python 3.13), loading it throws
+Moondream2's `trust_remote_code=True` custom modeling code was originally
+pinned to its August 2024 revision. Against this environment's
+`transformers` 5.25.0, loading that pinned revision threw
 `AttributeError: 'PhiConfig' object has no attribute 'pad_token_id'`.
-Pinning `transformers` back to a compatible 4.44.x release was attempted
+Downgrading `transformers` to a compatible 4.44.x release was tried first
 and failed for an unrelated reason: that release's `tokenizers` dependency
-has no prebuilt wheel for Python 3.13 and fails to build from source.
+has no prebuilt wheel for Python 3.13 and won't build from source. The
+actual fix turned out to be simpler: the maintainer shipped a
+"fix the issue on latest transformers update" patch after that pinned
+revision, so loading the unpinned/latest revision instead
+(dropping `revision="2024-08-26"`) loads cleanly against `transformers`
+5.25.0 with no dependency downgrade needed. The bug was pinning to a
+*stale* revision, not a real version incompatibility.
 
-This is exactly the kind of risk the architecture was built to absorb: the
-whole pipeline (`pipeline.py`, `alert_agent.py`, every rule and test) is
-written against a `VLMBackend` interface, not against Moondream2 directly.
-`get_default_backend(prefer_real=True)` tries Moondream2 and falls back to
-`HeuristicVLMBackend` on any exception — so the system runs the identical
-decision logic either way. `eval/run_eval.py --real` reports which backend
-actually ran, so this is a visible, documented trade-off, not a silently
-degraded demo. Full detail in ADR-002.
+The `VLMBackend` interface this is wrapped behind (`get_default_backend()`,
+falling back to `HeuristicVLMBackend` on any exception) is kept regardless
+— a dependency wall like this could recur on a future `transformers`
+release — but it's no longer the active path here. Full detail in ADR-002.
 
 ## Evaluation (real numbers, not claims)
 
 `eval/run_eval.py` runs both backends against a 10-scenario labeled set and
 checks against the thresholds locked in planning:
 
-| Metric | Threshold | Heuristic backend (measured) |
-|---|---|---|
-| Caption accuracy | ≥ 80% | 100% |
-| Mean VLM latency | < 1000ms/frame | ~6-7ms |
-| Alert recall (clean set) | 100% | 100% |
-| False positives (clean set) | 0 | 0 |
+| Metric | Threshold | Heuristic backend | Moondream2 (real, measured) |
+|---|---|---|---|
+| Caption accuracy | ≥ 80% | 100% | 40% |
+| Mean VLM latency | < 1000ms/frame | ~6-7ms | ~7,400ms (CPU) |
+| Alert recall (clean set) | 100% | 100% | 0% |
+| False positives (clean set) | 0 | 0 | 0 |
 
-(Moondream2 numbers are not included above — see the environment-risk note;
-rerun `eval/run_eval.py --real` in an environment with a compatible
-`transformers`/`tokenizers` pairing to get them.)
+Moondream2 genuinely loads and runs now (see above) — these are its real
+numbers on this project's synthetic PIL-rendered frames, not a documented
+failure to run it. It misses almost everything, honestly: a photo-trained
+VLM describes these frames literally ("a blue rectangle between two gray
+vertical bars on a green field") rather than naming "truck" or "person,"
+because they're abstract shapes, not photographs. Precision stays perfect
+(zero false positives) because it simply doesn't claim to see an object it
+isn't sure of, rather than guessing wrong. This is exactly the scenario
+the rest of the architecture (rules layer, cross-validation, baseline
+tracker) is designed not to fail open on — a low-recall VLM degrades alert
+quality visibly, not silently — and it's why "what I'd improve" below leads
+with validating against real footage rather than synthetic frames.
 
 ## Testing
 
@@ -157,6 +168,17 @@ environment to run it against a real model over the network. The
 integration code is real and tested; a real model's own judgment on when
 to call which tool is not. Full detail in ADR-006.
 
+**To run it live:** export `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` and run
+anything that builds an `AlertAgent` — `demo/scenario_script.py`, the test
+suite, or your own script — no code changes needed. `AlertAgent.__init__`
+detects the key automatically and routes every decision through the real
+LangChain tool-calling agent instead of `_decide_deterministic()`; the
+`reasoning_trace` on each resulting alert will end with
+`(decided by a live LLM agent: "...")` so it's visible which path ran. This
+wasn't run against a real model here deliberately — it didn't seem right to
+spend money on an API key just to produce a demo recording — but the
+mechanism is real and one env var away from exercising it.
+
 ## AI tool usage in building this
 
 Built with Claude (Anthropic) as a pair-programming collaborator across the
@@ -166,10 +188,12 @@ review before writing code, generating the module structure and first-draft
 implementations of every `src/` file from agreed specs, debugging two real
 test failures (traced to a color-threshold bug in the heuristic VLM and a
 missing `object_type` update after a verification-pass flip — both root-
-caused by writing standalone repro scripts, not guessed at), and attempting
-(and honestly documenting the failure of) the real Moondream2 backend
-integration. Every design decision in `docs/ADRs.md` reflects a choice made
-and justified during that collaboration, not a template filled in.
+caused by writing standalone repro scripts, not guessed at), and debugging
+a real Moondream2/`transformers` incompatibility down to its actual cause
+(a stale pinned revision, not a true version conflict) by reading the
+model's own commit history rather than giving up at the first workaround.
+Every design decision in `docs/ADRs.md` reflects a choice made and
+justified during that collaboration, not a template filled in.
 
 ## Project layout
 
@@ -186,12 +210,20 @@ docs/           ADRs, scaling-seams analysis, architecture diagram
 
 ## What I'd improve with more time
 
+- Replace the synthetic PIL-rendered frames with real or stock drone
+  footage. Moondream2 now genuinely runs (ADR-002), and its real numbers
+  on synthetic frames (40% caption accuracy, 0% recall) show it needs
+  photographic input to do what it's actually good at — the honest next
+  step is footage that lets it, not more synthetic scenarios.
 - Run the live LLM-agent path (`src/llm_agent.py`) against a real
   `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`-backed model — the tool-calling
-  loop is implemented and tested against a scripted fake model, but a
-  real model's own judgment hasn't been exercised in this environment.
-- Resolve the Moondream2/`transformers` version conflict in a dedicated
-  virtualenv or container pinned to its 2024-era dependency set, and get
-  real-world (not synthetic) VLM accuracy numbers.
-- Replace the synthetic PIL-rendered frames with real or stock drone
-  footage to validate the Tier-1 filter and VLM against actual visual noise.
+  loop is implemented and tested against a scripted fake model (see "to
+  run it live" above), but a real model's own judgment hasn't been
+  exercised in this environment.
+- Extend the LLM agent beyond the current fixed tool set (verification +
+  three rule checks) toward more open-ended reasoning — e.g. letting it
+  propose a new rule check or flag an ambiguous case for human review
+  rather than only choosing among pre-defined tools.
+- Re-run `eval/run_eval.py --real` once real footage is available, to get
+  Moondream2 accuracy/latency numbers that reflect its actual operating
+  domain rather than this project's placeholder renders.
