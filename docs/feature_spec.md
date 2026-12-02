@@ -31,17 +31,21 @@ site perimeter (gate, warehouse, loading dock, server room, fence line).
 | F12 (bonus) | One-sentence session/video summarization | Produces a single sentence describing observed objects, busiest zone, and alert counts for a given window | `src/summarizer.py`; `tests/test_bonus_features.py::test_summarize_reports_counts_and_alerts` |
 | F13 (bonus) | Follow-up Q&A over the event log | Answers alert-count, object-count, most-recent-event, and free-text questions from the real stored data, and says plainly when it can't answer | `src/qa.py`; `tests/test_bonus_features.py` |
 
+| F14 | Live LLM-driven tool-calling agent | When `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is set, a real LangChain (`create_agent`, LangGraph-based) agent chooses which tools to call — verification pass, then rule checks — rather than fixed `if`/`else` logic; same decision contract, same `AlertEvent` shape | `src/llm_agent.py`; `tests/test_llm_agent.py` (against a scripted fake model — see ADR-006 for what remains unverified against a real model) |
+
 ## Explicitly out of scope (named, not silently dropped)
 
 - A general-purpose Complex Event Processing engine for cross-drone/
   cross-site correlation (ADR-003) — today's rules are a fixed, small set.
 - Full CLIP image-embedding search (ADR-005) — the index searches caption
   text, not raw pixels.
-- A live LLM-driven agent loop (ADR-006) — the decision contract is
-  LLM-agent-shaped, but the deterministic path is what actually runs.
 - Multi-drone/multi-site scaling infrastructure (Postgres, sharded vector
   store, message queue) — named with a migration path in `docs/scaling.md`,
   not built for a single-drone prototype.
+- Validating the live LLM-agent path (F14) against a real model over the
+  network — no API key was available in the build environment; the
+  tool-calling mechanics are genuinely tested against a scripted fake
+  model, but real-model judgment is not (ADR-006).
 
 ## Non-functional requirements
 

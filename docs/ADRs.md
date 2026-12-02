@@ -145,29 +145,45 @@ not built here.
 
 ---
 
-## ADR-006: LLM-agent path with a deterministic fallback, same decision contract
+## ADR-006: a real LLM-agent path and a deterministic fallback, same decision contract
 
 **Decision:** `alert_agent.py`'s `AlertAgent` checks for `OPENAI_API_KEY` or
-`ANTHROPIC_API_KEY` in the environment. When present, a LangChain
-`AgentExecutor` would drive the decision (tool-calling, including the
-verification-pass tool). When absent, a deterministic `decide()` method
-implements the identical contract: same tool access (verification pass),
-same reasoning-trace shape, same rule checks, same ability to trigger
-re-verification.
+`ANTHROPIC_API_KEY` in the environment. When present, `src/llm_agent.py`
+drives the decision through a genuine LangChain tool-calling agent (built
+on `langchain.agents.create_agent`, the current LangGraph-based agent API
+in LangChain 1.x — not the deprecated `AgentExecutor`/
+`create_tool_calling_agent` classic-chains API `langchain_classic` keeps
+around for backward compatibility). The LLM is handed four tools
+(`request_verification_pass`, `check_restricted_zone`, `check_loitering`,
+`check_after_hours`) and genuinely chooses which to call and when to stop;
+each tool returns a trustworthy typed result into a shared context dict,
+so the final `AlertEvent` is always built from real tool output, never
+parsed out of the LLM's own prose. When no key is present, a deterministic
+`_decide_deterministic()` method implements the identical contract: same
+tools, same reasoning-trace shape, same rule checks, same ability to
+trigger re-verification.
 
-**Why:** demo reliability and CI reproducibility. A live LLM call depends on
-network access and an API key that reviewers running this prototype locally
-may not have configured, and introduces nondeterminism into what should be
-a repeatable test suite. The deterministic path is not a lesser version of
-the agent — it makes the exact same decisions through the exact same
-tool-use shape, just via explicit `if` logic instead of an LLM choosing
-which tool to call. That is itself the honest answer to "where does agentic
-reasoning actually live in this system": in the decision contract (what
-tools exist, when verification is triggered, what gets logged), not in
-whether an LLM or a rule evaluates that contract.
+**Why both are real, not one real and one stubbed:** demo reliability and
+CI reproducibility still matter — a live LLM call depends on network
+access and an API key reviewers running this prototype may not have
+configured, and introduces nondeterminism into what should be a repeatable
+test suite. But a "live path" that only toggles a flag without an actual
+tool-calling loop behind it is not a live path; it's a comment. The live
+loop is exercised end-to-end in `tests/test_llm_agent.py` against a
+scripted fake chat model (`FakeMessagesListChatModel` with `bind_tools`
+overridden to return itself unchanged — the base fake model in
+`langchain_core` doesn't implement `bind_tools`, which `create_agent`'s
+setup requires even though the model's responses are pre-scripted either
+way). That validates the actual integration code — how tools are exposed,
+how the agent graph parses a tool call, how results map back into the
+Pydantic models — without requiring network access or a paid key, the
+same reproducibility stance already taken for the VLM layer
+(`HeuristicVLMBackend`).
 
-**Status:** the environment/key detection (`self.use_llm`) is implemented;
-the actual LLM-driven `AgentExecutor` wiring is not, due to the time-box on
-this assignment — documented here as a known gap rather than silently
-left out. The deterministic path is fully implemented, tested, and is what
-the demo runs on.
+**What's still honestly unverified:** this has never been run against a
+*real* model over the network in this environment — no `OPENAI_API_KEY` or
+`ANTHROPIC_API_KEY` was available to test with here. The code path is real
+and the tool-calling mechanics are genuinely tested; what's untested is
+whether a real LLM's actual judgment (not a scripted stand-in) reliably
+makes the same correct calls the fake model was scripted to make. Running
+`AlertAgent` with a real key set is the way to close that gap.

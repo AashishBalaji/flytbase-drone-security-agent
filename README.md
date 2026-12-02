@@ -119,18 +119,43 @@ rerun `eval/run_eval.py --real` in an environment with a compatible
 
 ## Testing
 
-`tests/test_scenarios.py` — 12 scenarios, all passing, run against the
-heuristic backend for determinism and CI speed:
-after-hours alerts, restricted-zone alerts, loitering, repeat-visit logging
-(not duplicated), semantic query, out-of-order timestamp handling, concurrent
-objects in the same zone (no state collision), ambiguous frames (logged, not
-crashed), and — the two most load-bearing tests — the verification pass
-actually flipping an outcome, and a verification pass that *doesn't* flip
-staying unflagged (guarding against the "agentic theater" failure mode where
-a verification step exists but never changes anything).
+21 tests across three files, all passing — human-readable write-up of every
+one in **[`docs/qa_test_cases.md`](docs/qa_test_cases.md)**. `tests/test_scenarios.py`
+(12) and `tests/test_bonus_features.py` (5) run against the heuristic VLM
+backend for determinism and CI speed: after-hours alerts, restricted-zone
+alerts, loitering, repeat-visit logging (not duplicated), semantic query,
+out-of-order timestamp handling, concurrent objects in the same zone (no
+state collision), ambiguous frames (logged, not crashed), summarization,
+Q&A, and — the two most load-bearing tests — the verification pass actually
+flipping an outcome, and a verification pass that *doesn't* flip staying
+unflagged (guarding against the "agentic theater" failure mode where a
+verification step exists but never changes anything). `tests/test_llm_agent.py`
+(4) exercises the real live LLM-agent tool-calling loop (see below) against
+a scripted fake model, with no API key or network access needed.
 
 CI: `.github/workflows/test.yml` runs `ruff` + `pytest` on push, using the
 lightweight dependency set (no torch/Moondream2 download in CI).
+
+### The live LLM-agent path is real, not just detected
+
+`AlertAgent` checks for `OPENAI_API_KEY`/`ANTHROPIC_API_KEY` and, when one is
+present, hands the decision to a genuine LangChain tool-calling agent
+(`src/llm_agent.py`, built on `langchain.agents.create_agent` — the current
+LangGraph-based API, not the deprecated `AgentExecutor`). The LLM actually
+chooses which tools to call (a verification-pass request, then the three
+rule checks) and when to stop; every tool returns a trustworthy typed
+result into a shared context, so the final `AlertEvent` is always built
+from real tool output, never parsed out of the LLM's own prose. With no key
+present, `_decide_deterministic()` implements the identical contract — same
+tools, same reasoning-trace shape — without needing network access, which
+is what the demo and CI actually run on.
+
+**Honestly, what's still unverified:** the tool-calling loop itself is
+tested end to end against a scripted fake chat model (`tests/test_llm_agent.py`),
+but no `OPENAI_API_KEY`/`ANTHROPIC_API_KEY` was available in this build
+environment to run it against a real model over the network. The
+integration code is real and tested; a real model's own judgment on when
+to call which tool is not. Full detail in ADR-006.
 
 ## AI tool usage in building this
 
@@ -151,7 +176,8 @@ and justified during that collaboration, not a template filled in.
 ```
 src/            pipeline modules (models, vlm, tier1_filter, state_tracker,
                 baseline_tracker, cross_validator, rules, alert_agent,
-                verification, event_log, indexer, pipeline, frame_generator)
+                llm_agent, verification, event_log, indexer, pipeline,
+                frame_generator, summarizer, qa)
 tests/          pytest scenario suite
 eval/           quantified evaluation harness
 demo/           scripted end-to-end demo (source of the submission video)
@@ -160,12 +186,12 @@ docs/           ADRs, scaling-seams analysis, architecture diagram
 
 ## What I'd improve with more time
 
-- Wire the actual LangChain `AgentExecutor` LLM path (ADR-006) — the
-  environment-variable detection is implemented, the live loop isn't.
+- Run the live LLM-agent path (`src/llm_agent.py`) against a real
+  `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`-backed model — the tool-calling
+  loop is implemented and tested against a scripted fake model, but a
+  real model's own judgment hasn't been exercised in this environment.
 - Resolve the Moondream2/`transformers` version conflict in a dedicated
   virtualenv or container pinned to its 2024-era dependency set, and get
   real-world (not synthetic) VLM accuracy numbers.
-- Implement the two bonus features scoped but not built in the time-box:
-  one-sentence video summarization, and follow-up Q&A over the event log.
 - Replace the synthetic PIL-rendered frames with real or stock drone
   footage to validate the Tier-1 filter and VLM against actual visual noise.

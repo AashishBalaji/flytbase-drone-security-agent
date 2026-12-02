@@ -60,8 +60,11 @@ the reasoning behind each, are written up in full in `docs/ADRs.md`:
    a correction actually changes future behavior rather than just
    suppressing one flagged instance.
 5. Chroma over caption text rather than full CLIP image embeddings.
-6. A deterministic decision path that implements the identical tool-use
-   contract an LLM-driven agent would, for demo/CI reproducibility.
+6. A real LLM-driven tool-calling agent (`src/llm_agent.py`, used when an
+   API key is configured) alongside a deterministic path that implements
+   the identical tool-use contract when one isn't — for demo/CI
+   reproducibility, not because the live path is a stub (see Section 5
+   for what remains genuinely untested about it).
 
 ## 4. Why this is agentic, not just a classifier with alerts bolted on
 
@@ -104,30 +107,44 @@ and checks against the thresholds locked during planning:
 | Alert recall (clean set) | 100% | **100%** (5/5 true positives) |
 | False positives (clean set) | 0 | **0** |
 
-The full test suite (`tests/test_scenarios.py` + `tests/test_bonus_features.py`,
-17 tests) passes, covering after-hours/restricted-zone/loitering alerts,
-repeat-visit logging, semantic query, out-of-order-timestamp handling,
-concurrent-object state isolation, ambiguous-frame handling, both
-verification-pass outcomes, baseline anomaly detection, and the two bonus
-features (summarization, Q&A).
+The full test suite (`tests/test_scenarios.py` + `tests/test_bonus_features.py`
++ `tests/test_llm_agent.py`, 21 tests) passes, covering after-hours/
+restricted-zone/loitering alerts, repeat-visit logging, semantic query,
+out-of-order-timestamp handling, concurrent-object state isolation,
+ambiguous-frame handling, both verification-pass outcomes, baseline
+anomaly detection, the two bonus features (summarization, Q&A), and the
+live LLM-agent's tool-calling loop against a scripted fake model.
 
-**What is not measured, and why:** Moondream2's real accuracy/latency
-numbers are not in this table. During the build, loading Moondream2 in
-this environment (`transformers` 5.25.0, Python 3.13) raised
-`AttributeError: 'PhiConfig' object has no attribute 'pad_token_id'` — its
-`trust_remote_code=True` custom modeling code is pinned to a `transformers`
-API shape from its August 2024 revision, which this environment's much
-newer `transformers` breaks. Pinning `transformers` back to the 4.44.x
-generation that matches was attempted and also failed: that release's
-`tokenizers` dependency has no prebuilt wheel for Python 3.13 and fails to
-build from source. This is a genuine, present-day dependency wall, not a
-hypothetical — and it is exactly the scenario the `VLMBackend` interface
-and fallback were designed around (ADR-002): the whole pipeline runs
-identically on the heuristic backend, and `eval/run_eval.py --real`
-reports which backend actually ran rather than hiding the substitution.
-Getting real numbers requires a dedicated environment pinned to Moondream2's
-2024-era dependency set (or a newer Moondream release with current
-`transformers` support) — named in "what I'd improve," below.
+**What is not measured, and why — two honest gaps, not hidden ones:**
+
+Moondream2's real accuracy/latency numbers are not in this table. During
+the build, loading Moondream2 in this environment (`transformers` 5.25.0,
+Python 3.13) raised `AttributeError: 'PhiConfig' object has no attribute
+'pad_token_id'` — its `trust_remote_code=True` custom modeling code is
+pinned to a `transformers` API shape from its August 2024 revision, which
+this environment's much newer `transformers` breaks. Pinning `transformers`
+back to the 4.44.x generation that matches was attempted and also failed:
+that release's `tokenizers` dependency has no prebuilt wheel for Python
+3.13 and fails to build from source. This is a genuine, present-day
+dependency wall, not a hypothetical — and it is exactly the scenario the
+`VLMBackend` interface and fallback were designed around (ADR-002): the
+whole pipeline runs identically on the heuristic backend, and
+`eval/run_eval.py --real` reports which backend actually ran rather than
+hiding the substitution. Getting real numbers requires a dedicated
+environment pinned to Moondream2's 2024-era dependency set (or a newer
+Moondream release with current `transformers` support) — named in "what
+I'd improve," below.
+
+Separately, the live LLM-agent path (`src/llm_agent.py`, Section 3's ADR-006)
+is real code with a real tool-calling loop — not a detection flag with
+nothing behind it — but it has never been exercised against a real model
+over the network in this environment: no `OPENAI_API_KEY` or
+`ANTHROPIC_API_KEY` was available to test with. The tool-calling
+integration itself (how tools are exposed, how the agent parses a call,
+how results map back into the Pydantic models) is genuinely tested against
+a scripted fake chat model in `tests/test_llm_agent.py`; what a real
+model's own judgment would do with the same tools is the part that's
+untested.
 
 ## 6. AI-tool usage in building this
 
@@ -167,7 +184,14 @@ lifecycle, used deliberately rather than as a black box:
   `object_type` itself — so the rule checks downstream still saw the
   original, wrong classification. Fixed by adding an explicit
   `_object_type_from_caption()` step and writing it back alongside the
-  other two fields.
+  other two fields. A third, smaller defect was caught in a final
+  pre-submission review rather than by any test: `check_after_hours()`
+  only ever received the hour as an integer and had hardcoded a literal
+  `":xx"` placeholder in place of the real minute in the alert reasoning
+  text shown to the user — already baked into a rendered demo-video slide
+  before anyone looked twice. Fixed by threading the real minute through
+  and regenerating the affected slide, which is itself the behavior a
+  final review is for: catching what passing tests don't assert on.
 - **Documentation and this report:** drafted collaboratively, but every
   design rationale, trade-off, and number in this report reflects a
   decision actually made and justified during the build, not a template.
@@ -180,21 +204,26 @@ lifecycle, used deliberately rather than as a black box:
 
 ## 7. What I'd improve with more time
 
-1. **Resolve the Moondream2 environment conflict properly** — a dedicated
+1. **Run the live LLM-agent path (`src/llm_agent.py`) against a real
+   model.** The tool-calling loop is implemented on LangChain's current
+   `create_agent` API and genuinely tested against a scripted fake model
+   (`tests/test_llm_agent.py`), but no `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`
+   was available in this build environment to exercise it against a real
+   model's actual judgment.
+2. **Resolve the Moondream2 environment conflict properly** — a dedicated
    virtualenv or container pinned to its 2024-era `transformers`/
    `tokenizers` set (or migrating to a current Moondream release), to get
    real VLM accuracy/latency numbers rather than relying on the heuristic
    fallback for the measured results in Section 5.
-2. **Wire the actual LLM-driven `AgentExecutor` path** (ADR-006) — the
-   environment-variable detection for an available API key is implemented;
-   the live LangChain tool-calling loop is not, and would let the system
-   handle genuinely open-ended reasoning (e.g. "is this *sequence* of
-   individually-unremarkable events, taken together, suspicious") that the
-   current fixed rules can't.
-3. **Validate against real or stock drone footage**, not synthetic
+3. **Extend the live LLM agent to genuinely open-ended reasoning** — e.g.
+   "is this *sequence* of individually-unremarkable events, taken
+   together, suspicious" — once it's been validated against a real model
+   (point 1), since that's exactly the kind of judgment the current fixed
+   rules can't make and a live agent, now that it exists, actually could.
+4. **Validate against real or stock drone footage**, not synthetic
    PIL-rendered scenes, to pressure-test the Tier-1 filter and VLM against
    actual visual noise, lighting, and occlusion.
-4. **Scale seams named but not built** (full detail in `docs/scaling.md`):
+5. **Scale seams named but not built** (full detail in `docs/scaling.md`):
    Postgres in place of SQLite, a sharded/managed vector store in place of
    a single local Chroma instance, and a message queue (Kafka/Redis
    Streams) between frame ingestion and the detection pipeline for a real

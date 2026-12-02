@@ -1,9 +1,10 @@
 # QA Test Cases
 
-17 automated test cases, all passing, run via `python -m pytest tests/ -v`.
-Each one below maps directly to a test function in `tests/test_scenarios.py`
-or `tests/test_bonus_features.py` — this document is the human-readable
-version of what those tests actually check, not a separate claim.
+21 automated test cases, all passing, run via `python -m pytest tests/ -v`.
+Each one below maps directly to a test function in `tests/test_scenarios.py`,
+`tests/test_bonus_features.py`, or `tests/test_llm_agent.py` — this document
+is the human-readable version of what those tests actually check, not a
+separate claim.
 
 ## Core pipeline scenarios (`tests/test_scenarios.py`)
 
@@ -32,6 +33,20 @@ version of what those tests actually check, not a separate claim.
 | TC-16 | Q&A: semantic fallback | Ask "blue truck near the main gate" against the seeded log | Falls back to the semantic index and returns the matching main-gate event | ✅ Pass |
 | TC-17 | Q&A: honest "I don't know" | Ask "what is the weather forecast tomorrow" against an empty log | Answer plainly states the system doesn't have data to answer this, rather than fabricating one | ✅ Pass |
 
+## Live LLM-agent scenarios (`tests/test_llm_agent.py`)
+
+Run against a scripted fake chat model (no network, no API key needed) —
+these validate the tool-calling integration code itself, not a real
+model's judgment. See `docs/ADRs.md` (ADR-006) for what remains
+genuinely unverified against a real model.
+
+| ID | Scenario | Steps | Expected result | Status |
+|---|---|---|---|---|
+| TC-18 | LLM agent calls a rule tool and the alert fires | Script the fake LLM to call `check_restricted_zone` on a real restricted-zone detection, then conclude | `rule_result.fired=True`, `rule_name=restricted_zone_entry`, transcript contains "ALERT" | ✅ Pass |
+| TC-19 | LLM agent requests verification first, as instructed | Script the fake LLM to call `request_verification_pass` before `check_restricted_zone`, on a low-confidence detection with a ground-truth hint | Verification's `outcome_changed=True`; the shared detection object is revised to the new object type; the rule then fires off the *revised* classification | ✅ Pass |
+| TC-20 | LLM agent correctly concludes no alert | Script the fake LLM to check a rule that doesn't fire (ordinary delivery) and conclude `NO_ALERT` | `rule_result is None`; transcript contains "NO_ALERT" | ✅ Pass |
+| TC-21 | AlertAgent wires the live path into a real AlertEvent | Inject a scripted fake LLM into a real `AlertAgent` instance and call `.decide()` as the pipeline would | Returns an `AlertEvent` with the correct rule, severity, and a reasoning trace noting it was "decided by a live LLM agent" | ✅ Pass |
+
 ## Deliberately NOT covered by this suite (and why)
 
 - **Real Moondream2 VLM accuracy** — not run in CI (would require a model
@@ -39,6 +54,11 @@ version of what those tests actually check, not a separate claim.
   and the report's §5). Quality is instead measured against the
   deterministic heuristic backend via `eval/run_eval.py`, which both
   backends share the same test harness for.
+- **The live LLM agent's judgment against a real model** — TC-18 through
+  TC-21 validate the tool-calling integration code against a scripted
+  fake model, not whether a real LLM reliably makes the same calls on its
+  own judgment. No API key was available in this build environment to
+  test that; see ADR-006.
 - **Concurrency / multi-drone races** — this prototype is single-drone,
   single-process; `docs/scaling.md` names what would need testing at
   that scale (message-queue ordering, cross-drone state isolation under

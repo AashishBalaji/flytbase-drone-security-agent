@@ -4,6 +4,8 @@ pillow
 chromadb
 langchain
 langchain-community
+langchain-anthropic
+langchain-openai
 sentence-transformers
 einops
 accelerate
