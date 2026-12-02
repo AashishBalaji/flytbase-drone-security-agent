@@ -7,7 +7,11 @@ rule-based alerts with an explicit decision trace, and makes the whole
 event log queryable by time, object, or free-text meaning.
 
 Run `python demo/scenario_script.py` for the fastest way to see the whole
-system work end to end — it's also the script behind the submission video.
+system work end to end. `demo/make_video.py` runs the same scenario and
+automatically renders the submission video (`demo/output/demo_video.mp4`)
+with real narration and real pipeline output on every slide — needs `gTTS`
+and the `ffmpeg` binary. The full written report is
+**[`docs/FlytBase_Assignment_Report.pdf`](docs/FlytBase_Assignment_Report.pdf)**.
 
 ## Quick start
 
