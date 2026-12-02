@@ -61,6 +61,11 @@ No API keys or GPU required. The default VLM backend is CPU-only.
 
 ## Design decisions, trade-offs, and why
 
+The feature-by-feature spec (what's in scope, acceptance criteria, what's
+explicitly out of scope) is in **[`docs/feature_spec.md`](docs/feature_spec.md)**.
+Human-readable QA test cases (one row per test, in plain English) are in
+**[`docs/qa_test_cases.md`](docs/qa_test_cases.md)**.
+
 Full reasoning for every non-obvious choice is in **[`docs/ADRs.md`](docs/ADRs.md)**
 — six ADRs, each cross-referenced by number from the code comment at the
 point it matters. Short version:
