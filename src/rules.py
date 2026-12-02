@@ -18,11 +18,11 @@ class RuleResult:
     reason: str
 
 
-def check_after_hours(hour: int, object_type: str) -> RuleResult:
+def check_after_hours(hour: int, object_type: str, minute: int = 0) -> RuleResult:
     is_after_hours = hour >= AFTER_HOURS_START or hour < AFTER_HOURS_END
     if is_after_hours and object_type in {"person", "blue_truck", "red_car", "vehicle"}:
         return RuleResult(True, "after_hours_presence",
-                           f"{object_type} detected at {hour:02d}:xx, outside the 06:00-20:00 operating window.")
+                           f"{object_type} detected at {hour:02d}:{minute:02d}, outside the 06:00-20:00 operating window.")
     return RuleResult(False, "after_hours_presence", "")
 
 

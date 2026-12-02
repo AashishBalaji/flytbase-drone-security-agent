@@ -103,7 +103,7 @@ class AlertAgent:
         for rule_fn, args in (
             (check_restricted_zone, (detection.zone, detection.object_type)),
             (check_loitering, (dwell, detection.object_type, detection.zone)),
-            (check_after_hours, (hour, detection.object_type)),
+            (check_after_hours, (hour, detection.object_type, detection.timestamp.minute)),
         ):
             result = rule_fn(*args)
             if result.fired:
