@@ -32,7 +32,54 @@ from src.event_log import EventLog
 from src.indexer import FrameIndex
 from src.qa import answer_question
 
-st.set_page_config(page_title="Drone Security Analyst Agent", layout="wide", page_icon="🛰️")
+st.set_page_config(page_title="Drone Security Analyst Agent", layout="wide", page_icon="🛰")
+
+# ---------------------------------------------------------------------------
+# Theme -- matches the dark palette used in the architecture diagram and the
+# demo video, so the report / video / diagram / dashboard all read as one
+# consistent submission rather than four unrelated artifacts.
+# ---------------------------------------------------------------------------
+THEME = {
+    "blue":   {"bg": "#1e2636", "accent": "#5a96f0", "sub": "#a3abc2"},
+    "amber":  {"bg": "#2e2614", "accent": "#ebaa46", "sub": "#d8c398"},
+    "green":  {"bg": "#163626", "accent": "#5ac88c", "sub": "#a6ddc0"},
+    "red":    {"bg": "#341a1a", "accent": "#eb5a5a", "sub": "#eab3b3"},
+    "purple": {"bg": "#2a1e3c", "accent": "#af78eb", "sub": "#cbb3eb"},
+    "teal":   {"bg": "#163838", "accent": "#50cdcd", "sub": "#9bd9d9"},
+}
+
+st.markdown(
+    """
+    <style>
+    .stApp { background: linear-gradient(180deg, #0e111a 0%, #08090e 100%); }
+    .block-container { padding-top: 2rem; max-width: 1150px; }
+    h1, h2, h3 { color: #ebeef6 !important; }
+    p, span, label, .stCaption, [data-testid="stCaptionContainer"] { color: #a3abc2 !important; }
+    [data-testid="stMetric"] {
+        background: #161b28; border: 1px solid #2a3245; border-radius: 12px;
+        padding: 14px 18px 10px 18px;
+    }
+    [data-testid="stMetricLabel"] { color: #a3abc2 !important; }
+    [data-testid="stMetricValue"] { color: #ebeef6 !important; }
+    .stTabs [data-baseweb="tab"] { color: #a3abc2; font-weight: 600; }
+    .stTabs [aria-selected="true"] { color: #5a96f0 !important; }
+    .brand-bar {
+        display: flex; align-items: center; gap: 10px; margin-bottom: 4px;
+    }
+    .brand-bar .dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #5a96f0; }
+    .brand-label {
+        font-size: 12px; font-weight: 700; letter-spacing: 1.5px; color: #7d879c;
+        text-transform: uppercase;
+    }
+    .event-card {
+        border-radius: 10px; padding: 12px 16px; margin-bottom: 10px;
+        border-left: 4px solid; border: 1px solid rgba(255,255,255,0.06);
+    }
+    .event-meta { font-size: 0.8em; color: #8c93a4; margin-top: 4px; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_resource(show_spinner="Running the real pipeline against the demo scenario...")
@@ -47,79 +94,6 @@ def seed_and_load():
 
 event_log, index, scenario_log = seed_and_load()
 
-st.title("🛰️ Drone Security Analyst Agent")
-st.caption(
-    "FlytBase take-home assignment — tiered perception (Tier-1 pixel-diff filter → VLM), "
-    "telemetry cross-validation, an agentic verification pass, an adaptive baseline that "
-    "learns from human correction, and a queryable event log. This page runs the real "
-    "pipeline live on load; nothing below is mocked."
-)
-
-entries = event_log.all_entries()
-alerts = event_log.alerts()
-verifications_used = sum(
-    1 for e in entries if e.reasoning_trace and "verification" in e.reasoning_trace.lower()
-)
-
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Frames processed", len(entries))
-c2.metric("Alerts raised", len(alerts))
-c3.metric("Zones observed", len({e.zone for e in entries}))
-c4.metric("Verification passes used", verifications_used)
-
-tab_logs, tab_alerts, tab_query, tab_qa, tab_trace = st.tabs(
-    ["📋 Event Log", "🚨 Alerts", "🔎 Query Frames", "💬 Ask a Question", "🧠 Scenario Walkthrough"]
-)
-
-with tab_logs:
-    st.subheader("All logged frames, newest first")
-    for e in sorted(entries, key=lambda x: x.timestamp, reverse=True):
-        icon = "🚨" if e.is_alert else "✅"
-        st.markdown(
-            f"{icon} **[{e.timestamp}]** `{e.zone}` — {e.caption}  \n"
-            f"<span style='color:#888;font-size:0.85em'>object: {e.object_type} · "
-            f"confidence: {e.confidence:.2f}</span>",
-            unsafe_allow_html=True,
-        )
-        st.divider()
-
-with tab_alerts:
-    st.subheader("Alerts")
-    if not alerts:
-        st.info("No alerts were raised in this scenario run.")
-    for a in alerts:
-        severity = (a.severity or "").upper()
-        st.error(f"**[{a.timestamp}]** `{a.zone}` — {a.caption}  \n**{severity}** · rule: `{a.rule_name}`")
-        if a.reasoning_trace:
-            with st.expander("Reasoning trace"):
-                st.write(a.reasoning_trace)
-
-with tab_query:
-    st.subheader("Semantic query over the indexed event log")
-    st.caption("Try: \"show all truck events\" or \"loitering near the main gate\"")
-    q = st.text_input("Query", "", key="query_box")
-    if q:
-        result = index.query(q)
-        st.caption(f"{len(result.matches)} match(es) in {result.latency_ms:.1f}ms")
-        for m in result.matches:
-            st.markdown(f"**[{m.timestamp}]** `{m.zone}` — {m.caption}")
-
-with tab_qa:
-    st.subheader("Follow-up questions (bonus feature)")
-    st.caption("Answers are computed from the actual logged data (src/qa.py), not an LLM guess.")
-    q2 = st.text_input("Ask about what happened", "How many alerts were there?", key="qa_box")
-    if st.button("Ask") and q2:
-        ans = answer_question(q2, event_log, index)
-        st.success(ans.answer)
-
-with tab_trace:
-    st.subheader("Scripted demo scenario that seeded this dashboard")
-    st.caption("This is the exact script output from demo/scenario_script.py, driving the real pipeline.")
-    st.code(scenario_log, language="text")
-
-st.divider()
-st.caption(
-    "Source: github.com/AashishBalaji/flytbase-drone-security-agent — "
-    "the Moondream2 VLM backend is verified separately in the report and demo video; "
-    "this live dashboard runs the lightweight deterministic backend for reliable hosting."
-)
+st.markdown(
+    '<div class="brand-bar"><div class="dot"></div>'
+    '<span class="brand-label">FlytBase &middot; Agentic AI Engineer Assign
