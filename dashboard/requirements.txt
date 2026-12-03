@@ -1,0 +1,6 @@
+streamlit
+chromadb
+pydantic
+pillow
+langchain
+langchain-core
